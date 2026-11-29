@@ -167,7 +167,7 @@ end)
 -- ===================== TP INSTANTÂNEO =====================
 local positions = {
 	Casa = Vector3.new(6.68, 3.00, 71.37),
-	PC   = Vector3.new(0.33, 3.20, 9802.65)
+	PC   = Vector3.new(0.01, 3.00, 48.93)
 }
 
 local function teleportTo(pos)
