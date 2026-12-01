@@ -1,0 +1,457 @@
+-- LocalScript único: Painel VIP (pingo desenhado em código)
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local MPS = game:GetService("MarketplaceService")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+
+-- CONFIGURAÇÃO
+local VIP_GAMEPASS_ID = 0                         -- ID do gamepass (0 = ignora)
+local VIP_USER_IDS = { [player.UserId] = true }   -- troque pela lista de VIPs antes de publicar
+local DEFAULT_SPEED = 40
+local MIN_SPEED, MAX_SPEED = 1, 500
+
+local function isVip()
+    if VIP_USER_IDS[player.UserId] then return true end
+    if VIP_GAMEPASS_ID ~= 0 then
+        local ok, owns = pcall(MPS.UserOwnsGamePassAsync, MPS, player.UserId, VIP_GAMEPASS_ID)
+        return ok and owns
+    end
+    return false
+end
+if not isVip() then return end
+
+-- ESTADOS
+local state = { parede = false, pulo = false, fly = false, vel = false, esp = false, fps = false }
+local speedValue = DEFAULT_SPEED
+local normalSpeed = 16
+local flyConn, noclipConn, flyBV, flyBG
+local highlights = {}
+local savedLighting = {}
+
+local function getHum()
+    local c = player.Character
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+-- PAREDE (atravessar)
+local function setParede(on)
+    if noclipConn then noclipConn:Disconnect() noclipConn = nil end
+    if on then
+        noclipConn = RunService.Stepped:Connect(function()
+            local c = player.Character
+            if not c then return end
+            for _, p in ipairs(c:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end)
+    end
+end
+
+-- PULO INFINITO
+UIS.JumpRequest:Connect(function()
+    if state.pulo then
+        local h = getHum()
+        if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+end)
+
+-- FLY (usa speedValue)
+local function setFly(on)
+    if flyConn then flyConn:Disconnect() flyConn = nil end
+    if flyBV then flyBV:Destroy() flyBV = nil end
+    if flyBG then flyBG:Destroy() flyBG = nil end
+    local c = player.Character
+    local hum = getHum()
+    local root = c and c:FindFirstChild("HumanoidRootPart")
+    if not (hum and root) then return end
+    if on then
+        hum.PlatformStand = true
+        flyBV = Instance.new("BodyVelocity")
+        flyBV.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+        flyBV.Velocity = Vector3.zero
+        flyBV.Parent = root
+        flyBG = Instance.new("BodyGyro")
+        flyBG.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+        flyBG.P = 9e4
+        flyBG.Parent = root
+        flyConn = RunService.RenderStepped:Connect(function()
+            local cam = workspace.CurrentCamera
+            local dir = hum.MoveDirection
+            local vel = Vector3.zero
+            if dir.Magnitude > 0 then
+                local look, right = cam.CFrame.LookVector, cam.CFrame.RightVector
+                local fwd = dir:Dot(Vector3.new(look.X, 0, look.Z).Unit)
+                local side = dir:Dot(Vector3.new(right.X, 0, right.Z).Unit)
+                vel = look * fwd + right * side
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.Space) then vel += Vector3.yAxis end
+            if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then vel -= Vector3.yAxis end
+            flyBV.Velocity = vel * speedValue
+            flyBG.CFrame = cam.CFrame
+        end)
+    else
+        hum.PlatformStand = false
+    end
+end
+
+-- VELOCIDADE (corrida, usa speedValue)
+local function setVel(on)
+    local h = getHum()
+    if h then h.WalkSpeed = on and speedValue or normalSpeed end
+end
+
+-- ESP
+local function clearEsp()
+    for _, h in pairs(highlights) do if h then h:Destroy() end end
+    table.clear(highlights)
+end
+local function addEsp(plr)
+    if plr == player or not plr.Character then return end
+    if highlights[plr] then highlights[plr]:Destroy() end
+    local h = Instance.new("Highlight")
+    h.FillColor = Color3.fromRGB(255, 60, 60)
+    h.OutlineColor = Color3.new(1, 1, 1)
+    h.FillTransparency = 0.5
+    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    h.Adornee = plr.Character
+    h.Parent = plr.Character
+    highlights[plr] = h
+end
+local function setEsp(on)
+    clearEsp()
+    if on then
+        for _, p in ipairs(Players:GetPlayers()) do addEsp(p) end
+    end
+end
+local function watch(p)
+    p.CharacterAdded:Connect(function()
+        task.wait(0.5)
+        if state.esp then addEsp(p) end
+    end)
+end
+for _, p in ipairs(Players:GetPlayers()) do watch(p) end
+Players.PlayerAdded:Connect(watch)
+
+-- FPS
+local function setFps(on)
+    if on then
+        savedLighting = { Lighting.GlobalShadows, Lighting.FogEnd }
+        Lighting.GlobalShadows = false
+        Lighting.FogEnd = 1e6
+        settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+        for _, v in ipairs(workspace:GetDescendants()) do
+            if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Smoke") or v:IsA("Fire") or v:IsA("Sparkles") then
+                v.Enabled = false
+            end
+        end
+    else
+        if savedLighting[1] ~= nil then
+            Lighting.GlobalShadows = savedLighting[1]
+            Lighting.FogEnd = savedLighting[2]
+        end
+        settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic
+    end
+end
+
+-- RESPAWN: reaplica tudo que estiver ligado
+local function aplicarNoPersonagem(char)
+    local hum = char:WaitForChild("Humanoid", 10)
+    char:WaitForChild("HumanoidRootPart", 10)
+    if not hum then return end
+
+    hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+        if state.vel and hum.WalkSpeed ~= speedValue then
+            hum.WalkSpeed = speedValue
+        end
+    end)
+
+    if state.vel then hum.WalkSpeed = speedValue end
+    if state.parede then setParede(true) end
+    if state.fly then setFly(true) end
+end
+
+player.CharacterAdded:Connect(aplicarNoPersonagem)
+if player.Character then task.spawn(aplicarNoPersonagem, player.Character) end
+
+-- CORES
+local PRETO = Color3.fromRGB(12, 12, 14)
+local BRANCO = Color3.fromRGB(240, 240, 240)
+local LARANJA = Color3.fromRGB(225, 160, 50)
+local BICO = Color3.fromRGB(215, 60, 40)
+local BICO_ESC = Color3.fromRGB(120, 25, 20)
+local AURA = Color3.fromRGB(80, 200, 255)
+
+-- Função para desenhar formas (x, y, w, h em escala do pai)
+local function forma(parent, x, y, w, h, cor, z, rot, raio)
+    local f = Instance.new("Frame")
+    f.Position = UDim2.fromScale(x, y)
+    f.Size = UDim2.fromScale(w, h)
+    f.BackgroundColor3 = cor
+    f.BorderSizePixel = 0
+    f.ZIndex = z
+    f.Rotation = rot or 0
+    Instance.new("UICorner", f).CornerRadius = UDim.new(raio or 0.5, 0)
+    f.Parent = parent
+    return f
+end
+
+-- Cara do pingo (usada no ícone), dentro de um quadrado
+local function desenharCara(parent, z)
+    forma(parent, 0.16, 0.14, 0.68, 0.68, PRETO, z, 0)
+    local arco = forma(parent, 0.10, 0.06, 0.80, 0.80, Color3.new(0, 0, 0), z + 1)
+    arco.BackgroundTransparency = 1
+    local s = Instance.new("UIStroke", arco)
+    s.Color = LARANJA
+    s.Thickness = 3
+    forma(parent, 0.04, 0.36, 0.11, 0.26, LARANJA, z + 2, 0, 0.4)
+    forma(parent, 0.85, 0.36, 0.11, 0.26, LARANJA, z + 2, 0, 0.4)
+    forma(parent, 0.26, 0.30, 0.19, 0.19, BRANCO, z + 3)
+    forma(parent, 0.32, 0.36, 0.08, 0.08, PRETO, z + 4)
+    forma(parent, 0.54, 0.32, 0.19, 0.19, BRANCO, z + 3)
+    forma(parent, 0.60, 0.38, 0.08, 0.08, PRETO, z + 4)
+    forma(parent, 0.31, 0.52, 0.38, 0.24, BICO, z + 3)
+    forma(parent, 0.42, 0.58, 0.09, 0.07, BICO_ESC, z + 4)
+end
+
+-- INTERFACE
+local gui = Instance.new("ScreenGui")
+gui.Name = "PainelVIP"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(450, 200)
+frame.Position = UDim2.new(0.5, -225, 0.5, -100)
+frame.BackgroundColor3 = Color3.fromRGB(18, 38, 88)
+frame.BackgroundTransparency = 0.5
+frame.ClipsDescendants = true
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 6)
+local stroke = Instance.new("UIStroke", frame)
+stroke.Color = Color3.fromRGB(30, 40, 70)
+stroke.Thickness = 3
+
+-- FUNDO: AURA + PINGO
+local fundo = Instance.new("CanvasGroup")
+fundo.Name = "Pingo"
+fundo.Size = UDim2.fromScale(1, 1)
+fundo.BackgroundTransparency = 1
+fundo.GroupTransparency = 0.35
+fundo.ZIndex = 0
+fundo.Parent = frame
+
+-- aura no formato do painel (retângulos arredondados, um dentro do outro)
+local rings = {
+    forma(fundo, 0.02, 0.04, 0.96, 0.92, AURA, 1, 0, 0.18),
+    forma(fundo, 0.12, 0.12, 0.76, 0.76, AURA, 2, 0, 0.22),
+    forma(fundo, 0.22, 0.20, 0.56, 0.60, AURA, 3, 0, 0.28),
+}
+local alvo = { 0.88, 0.82, 0.74 }
+for i, r in ipairs(rings) do
+    r.BackgroundTransparency = alvo[i] + 0.08
+    TweenService:Create(r, TweenInfo.new(1.6 + i * 0.3, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+        { BackgroundTransparency = alvo[i] - 0.12 }):Play()
+end
+
+local pingo = Instance.new("Frame")
+pingo.Size = UDim2.fromScale(1, 1)
+pingo.AnchorPoint = Vector2.new(0.5, 0.5)
+pingo.Position = UDim2.fromScale(0.5, 0.5)
+pingo.BackgroundTransparency = 1
+pingo.ZIndex = 5
+pingo.Parent = fundo
+local ratio = Instance.new("UIAspectRatioConstraint", pingo)
+ratio.AspectRatio = 0.7
+ratio.DominantAxis = Enum.DominantAxis.Height
+
+-- pés
+forma(pingo, 0.18, 0.93, 0.28, 0.06, LARANJA, 4)
+forma(pingo, 0.54, 0.93, 0.28, 0.06, LARANJA, 4)
+-- nadadeiras
+forma(pingo, 0.03, 0.48, 0.20, 0.30, PRETO, 5, 20)
+forma(pingo, 0.77, 0.48, 0.20, 0.30, PRETO, 5, -20)
+-- corpo
+forma(pingo, 0.20, 0.20, 0.60, 0.76, PRETO, 6)
+-- cabeça
+forma(pingo, 0.17, 0.04, 0.66, 0.46, PRETO, 7)
+-- barriga (dentro do corpo)
+forma(pingo, 0.30, 0.50, 0.40, 0.36, BRANCO, 8)
+-- fone
+local arco = forma(pingo, 0.13, 0.02, 0.74, 0.52, Color3.new(0, 0, 0), 9)
+arco.BackgroundTransparency = 1
+local arcoStroke = Instance.new("UIStroke", arco)
+arcoStroke.Color = LARANJA
+arcoStroke.Thickness = 4
+forma(pingo, 0.08, 0.20, 0.10, 0.16, LARANJA, 10, 0, 0.4)
+forma(pingo, 0.82, 0.20, 0.10, 0.16, LARANJA, 10, 0, 0.4)
+-- olhos
+forma(pingo, 0.30, 0.17, 0.15, 0.11, BRANCO, 11)
+forma(pingo, 0.35, 0.20, 0.06, 0.06, PRETO, 12)
+forma(pingo, 0.53, 0.18, 0.15, 0.11, BRANCO, 11)
+forma(pingo, 0.58, 0.21, 0.06, 0.06, PRETO, 12)
+-- bico
+forma(pingo, 0.34, 0.28, 0.32, 0.17, BICO, 11, 3)
+forma(pingo, 0.42, 0.32, 0.07, 0.05, BICO_ESC, 12)
+
+-- escurece um pouco
+local escuro = Instance.new("Frame")
+escuro.Size = UDim2.fromScale(1, 1)
+escuro.BackgroundColor3 = Color3.new(0, 0, 0)
+escuro.BackgroundTransparency = 0.6
+escuro.BorderSizePixel = 0
+escuro.ZIndex = 20
+escuro.Parent = fundo
+
+-- ASSINATURA NO TOPO
+local assinatura = Instance.new("Frame")
+assinatura.Size = UDim2.new(0.5, 0, 0, 42)
+assinatura.Position = UDim2.new(0.5, 0, 0, 2)
+assinatura.AnchorPoint = Vector2.new(0.5, 0)
+assinatura.BackgroundTransparency = 1
+assinatura.ZIndex = 30
+assinatura.Parent = frame
+
+local nome = Instance.new("TextLabel")
+nome.Size = UDim2.new(1, 0, 0, 25)
+nome.BackgroundTransparency = 1
+nome.Text = "Pingo"
+nome.Font = Enum.Font.PatrickHand
+nome.TextScaled = true
+nome.TextColor3 = Color3.new(1, 1, 1)
+nome.ZIndex = 31
+nome.Parent = assinatura
+
+local criador = Instance.new("TextLabel")
+criador.Size = UDim2.new(1, 0, 0, 14)
+criador.Position = UDim2.fromOffset(0, 26)
+criador.BackgroundTransparency = 1
+criador.Text = "criador vitin"
+criador.Font = Enum.Font.PatrickHand
+criador.TextScaled = true
+criador.TextColor3 = Color3.fromRGB(220, 220, 220)
+criador.ZIndex = 31
+criador.Parent = assinatura
+
+-- BOTÃO FECHAR (dentro do painel)
+local mini = Instance.new("TextButton")
+mini.Size = UDim2.fromOffset(34, 34)
+mini.Position = UDim2.new(1, -40, 0, 4)
+mini.Text = ""
+mini.BackgroundColor3 = Color3.fromRGB(20, 25, 40)
+mini.ZIndex = 30
+mini.Parent = frame
+Instance.new("UICorner", mini).CornerRadius = UDim.new(1, 0)
+local bar = Instance.new("Frame", mini)
+bar.Size = UDim2.fromOffset(18, 5)
+bar.Position = UDim2.fromScale(0.5, 0.5)
+bar.AnchorPoint = Vector2.new(0.5, 0.5)
+bar.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+bar.BorderSizePixel = 0
+bar.ZIndex = 31
+
+-- ÍCONE FECHADO (cara do pingo, com aura)
+local abrir = Instance.new("TextButton")
+abrir.Size = UDim2.fromOffset(60, 60)
+abrir.Position = UDim2.new(0, 20, 0.5, -30)
+abrir.Text = ""
+abrir.AutoButtonColor = false
+abrir.BackgroundColor3 = Color3.fromRGB(18, 38, 88)
+abrir.Active = true
+abrir.Draggable = true
+abrir.Visible = false
+abrir.ZIndex = 50
+abrir.Parent = gui
+Instance.new("UICorner", abrir).CornerRadius = UDim.new(1, 0)
+local abrirStroke = Instance.new("UIStroke", abrir)
+abrirStroke.Color = AURA
+abrirStroke.Thickness = 3
+TweenService:Create(abrirStroke, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+    { Thickness = 6, Transparency = 0.5 }):Play()
+desenharCara(abrir, 51)
+
+-- BOTÕES
+local holder = Instance.new("Frame")
+holder.Size = UDim2.new(1, -30, 1, -90)
+holder.Position = UDim2.fromOffset(15, 46)
+holder.BackgroundTransparency = 1
+holder.ZIndex = 30
+holder.Parent = frame
+local grid = Instance.new("UIGridLayout", holder)
+grid.CellSize = UDim2.new(0.31, 0, 0.46, 0)
+grid.CellPadding = UDim2.new(0.035, 0, 0.06, 0)
+grid.HorizontalAlignment = Enum.HorizontalAlignment.Center
+
+local actions = {
+    { "parede", "parede", setParede },
+    { "pulo infinito", "pulo", function() end },
+    { "fly", "fly", setFly },
+    { "velocidade", "vel", setVel },
+    { "esp", "esp", setEsp },
+    { "fps", "fps", setFps },
+}
+for _, a in ipairs(actions) do
+    local label, key, fn = a[1], a[2], a[3]
+    local b = Instance.new("TextButton")
+    b.Text = label
+    b.TextScaled = true
+    b.Font = Enum.Font.Antique
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
+    b.BackgroundTransparency = 0.25
+    b.BorderSizePixel = 0
+    b.ZIndex = 31
+    b.Parent = holder
+    local pad = Instance.new("UIPadding", b)
+    pad.PaddingTop = UDim.new(0.15, 0)
+    pad.PaddingBottom = UDim.new(0.15, 0)
+    b.MouseButton1Click:Connect(function()
+        state[key] = not state[key]
+        b.BackgroundColor3 = state[key] and Color3.fromRGB(30, 110, 60) or Color3.fromRGB(10, 10, 14)
+        fn(state[key])
+    end)
+end
+
+-- CAIXA DE VELOCIDADE
+local speedBox = Instance.new("TextBox")
+speedBox.Size = UDim2.new(0.4, 0, 0, 28)
+speedBox.Position = UDim2.new(0.5, 0, 1, -8)
+speedBox.AnchorPoint = Vector2.new(0.5, 1)
+speedBox.Text = tostring(DEFAULT_SPEED)
+speedBox.PlaceholderText = "velocidade"
+speedBox.ClearTextOnFocus = false
+speedBox.TextScaled = true
+speedBox.Font = Enum.Font.Antique
+speedBox.TextColor3 = Color3.new(1, 1, 1)
+speedBox.PlaceholderColor3 = Color3.fromRGB(150, 150, 150)
+speedBox.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
+speedBox.BackgroundTransparency = 0.25
+speedBox.BorderSizePixel = 0
+speedBox.ZIndex = 31
+speedBox.Parent = frame
+
+speedBox.FocusLost:Connect(function()
+    local n = tonumber(speedBox.Text)
+    if not n then
+        speedBox.Text = tostring(speedValue)
+        return
+    end
+    speedValue = math.clamp(n, MIN_SPEED, MAX_SPEED)
+    speedBox.Text = tostring(speedValue)
+    if state.vel then setVel(true) end
+end)
+
+-- FECHAR / ABRIR
+mini.MouseButton1Click:Connect(function()
+    frame.Visible = false
+    abrir.Visible = true
+end)
+abrir.MouseButton1Click:Connect(function()
+    frame.Visible = true
+    abrir.Visible = false
+end)
